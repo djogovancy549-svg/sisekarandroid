@@ -17,27 +17,27 @@ import java.util.concurrent.TimeUnit
 
 interface SisekarApiService {
 
-    @GET(".")
+    @GET("exec")
     suspend fun ping(
         @Query("action") action: String = "ping"
     ): PingResponse
 
-    @GET(".")
+    @GET("exec")
     suspend fun validatePin(
         @Query("action") action: String = "validate_pin",
         @Query("pin") pin: String
     ): PinValidationResponse
 
-    @POST(".")
+    @POST("exec")
     suspend fun submitSurvey(
         @Body request: SurveySubmissionRequest
     ): SurveySubmissionResponse
 
     companion object {
-        const val BASE_URL = "https://sisekar.chatrinapanie.workers.dev/"
+        const val BASE_URL =
+            "https://script.google.com/macros/s/AKfycbytE3xOfvIpYhQRA5-53sbE1e4WiiBMZq1DHl29ZYsjXMy7DUOfvnttwWIkt8Bm8wigww/"
 
         private val ALLOWED_HOSTS = setOf(
-            "sisekar.chatrinapanie.workers.dev",
             "script.google.com",
             "script.googleusercontent.com"
         )
@@ -58,7 +58,7 @@ interface SisekarApiService {
 
             val client = OkHttpClient.Builder()
                 .connectTimeout(25, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(35, TimeUnit.SECONDS)
                 .writeTimeout(25, TimeUnit.SECONDS)
                 .connectionSpecs(listOf(ConnectionSpec.RESTRICTED_TLS, ConnectionSpec.MODERN_TLS))
                 .followRedirects(true)

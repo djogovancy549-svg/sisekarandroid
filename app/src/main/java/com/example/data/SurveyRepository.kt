@@ -96,9 +96,9 @@ class SurveyRepository(
         val safeIkm = (((safeAvg / 4.0) * 100.0) * 100.0).roundToInt() / 100.0
         val safeMutu = SurveyCatalog.computeIkmMutu(safeIkm)
 
-        val safeGender = request.jenisKelamin.takeIf { it in SurveyCatalog.genders } ?: "Laki-laki"
-        val safeEducation = request.pendidikan.takeIf { it in SurveyCatalog.educationLevels } ?: "SMA / SMK"
-        val safeOccupation = request.pekerjaan.takeIf { it in SurveyCatalog.occupations } ?: "Lainnya"
+        val safeGender = SurveyCatalog.toSheetGenderCode(request.jenisKelamin)
+        val safeEducation = request.pendidikan.takeIf { it in SurveyCatalog.educationLevels } ?: "SMA"
+        val safeOccupation = request.pekerjaan.takeIf { it in SurveyCatalog.occupations } ?: "LAINNYA"
         val safeService = request.jenisLayanan.takeIf { it in SurveyCatalog.serviceUnits }
             ?: SecurityUtils.sanitizeForSheet(request.jenisLayanan, 60, "Rawat Inap")
 

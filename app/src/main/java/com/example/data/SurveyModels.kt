@@ -50,7 +50,7 @@ data class SurveySubmissionRequest(
     val ikmScore: Double,
     val mutuLayanan: String,
     val saran: String,
-    val devicePlatform: String = "Android App (SISEKAR)"
+    val devicePlatform: String = "Smartphone (HP)"
 )
 
 @JsonClass(generateAdapter = true)
@@ -88,33 +88,39 @@ object SurveyCatalog {
         "Rawat Inap",
         "Rawat Jalan / Poliklinik",
         "IGD (Instalasi Gawat Darurat)",
+        "Kebidanan & Kandungan (Ruang Bersalin / VK)",
         "Farmasi / Apotek",
         "Laboratorium",
         "Radiologi",
-        "Kebidanan / VK",
         "Poli Gigi",
-        "Rekam Medis / Pendaftaran"
+        "Layanan Lainnya"
     )
 
     val genders = listOf("Laki-laki", "Perempuan")
 
+    fun toSheetGenderCode(label: String): String {
+        return when {
+            label.equals("Perempuan", ignoreCase = true) || label.equals("P", ignoreCase = true) -> "P"
+            else -> "L"
+        }
+    }
+
     val educationLevels = listOf(
         "SD",
         "SMP",
-        "SMA / SMK",
-        "D1 / D2 / D3",
-        "S1 / D4",
-        "S2 / S3"
+        "SMA",
+        "D3",
+        "S1",
+        "S2"
     )
 
     val occupations = listOf(
-        "PNS / TNI / Polri",
-        "Pegawai Swasta",
-        "Wiraswasta",
-        "Petani / Nelayan",
-        "Pelajar / Mahasiswa",
-        "Ibu Rumah Tangga",
-        "Lainnya"
+        "PNS",
+        "TNI",
+        "POLRI",
+        "SWASTA",
+        "WIRAUSAHA",
+        "LAINNYA"
     )
 
     val aspects = listOf(

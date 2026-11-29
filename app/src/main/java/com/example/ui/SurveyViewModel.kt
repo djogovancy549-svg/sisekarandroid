@@ -53,8 +53,8 @@ data class SurveyUiState(
     val isAnonymous: Boolean = false,
     val gender: String = "Laki-laki",
     val age: String = "",
-    val education: String = "SMA / SMK",
-    val occupation: String = "Wiraswasta",
+    val education: String = "SMA",
+    val occupation: String = "LAINNYA",
     val serviceUnit: String = "Rawat Inap",
     val identityError: String? = null,
 
@@ -165,7 +165,7 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
                             isVerifyingPin = false,
                             pinError = null,
                             verifiedPinInfo = info,
-                            sessionSubmissionId = "ARM-${System.currentTimeMillis()}-${(100..999).random()}",
+                            sessionSubmissionId = generateArmSubmissionId(),
                             patientName = regName,
                             isAnonymous = false,
                             serviceUnit = matchedService,
@@ -314,7 +314,12 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
         val tz = TimeZone.getTimeZone("Asia/Makassar")
         val now = Date()
         val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(now)
-        val timeStr = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = tz }.format(now)
+        val hourWita = SimpleDateFormat("HH", Locale.US).apply { timeZone = tz }.format(now).toIntOrNull() ?: 10
+        val shiftStr = when (hourWita) {
+            in 8..13 -> "08.00 – 14.00 WITA"
+            in 14..19 -> "14.00 – 20.00 WITA"
+            else -> "20.00 – 08.00 WITA"
+        }
 
         val finalPatientName = if (state.isAnonymous || state.patientName.isBlank()) {
             "(Anonim)"
@@ -322,7 +327,7 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             state.patientName.trim()
         }
         val cleanPin = state.verifiedPinInfo?.pin?.ifBlank { state.pinInput } ?: state.pinInput
-        val subId = state.sessionSubmissionId.ifBlank { "ARM-${System.currentTimeMillis()}" }
+        val subId = state.sessionSubmissionId.ifBlank { generateArmSubmissionId() }
         val avg = state.averageScore
         val ikm = state.ikmScore
         val mutu = state.mutuLayanan
@@ -333,7 +338,7 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             patientPin = cleanPin,
             pin = cleanPin,
             tanggalSurvei = dateStr,
-            jamSurvei = timeStr,
+            jamSurvei = shiftStr,
             namaPasien = finalPatientName,
             jenisKelamin = state.gender,
             pendidikan = state.education,
@@ -361,7 +366,7 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             patientName = finalPatientName,
             serviceUnit = state.serviceUnit,
             dateStr = dateStr,
-            timeStr = "$timeStr WITA",
+            timeStr = shiftStr,
             averageScore = avg,
             ikmScore = ikm,
             mutuLayanan = mutu
@@ -399,5 +404,15 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.value = SurveyUiState(serverStatus = _uiState.value.serverStatus)
             refreshServerStatus()
         }
+    }
+
+    private fun generateArmSubmissionId(): String {
+        val random = java.security.SecureRandom()
+        val sixDigits = (100000 + random.nextInt(900000)).toString()
+        val chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val suffix = buildString {
+            repeat(3) { append(chars[random.nextInt(chars.length)]) }
+        }
+        return "ARM-$sixDigits-$suffix"
     }
 }
