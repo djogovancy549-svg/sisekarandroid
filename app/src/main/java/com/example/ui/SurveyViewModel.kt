@@ -3,12 +3,15 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AnsweredDetailItem
 import com.example.data.CompletedReceipt
 import com.example.data.LocalOneTimeStore
 import com.example.data.PinValidationResponse
 import com.example.data.RepoResult
+import com.example.data.ServiceKey
 import com.example.data.SisekarApiService
 import com.example.data.SurveyCatalog
+import com.example.data.SurveyQuestionItem
 import com.example.data.SurveyRepository
 import com.example.data.SurveySubmissionRequest
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +24,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import kotlin.math.roundToInt
 
 enum class SurveyStep {
     PIN_VERIFICATION,
@@ -29,6 +31,16 @@ enum class SurveyStep {
     QUESTIONNAIRE,
     FEEDBACK_REVIEW,
     COMPLETED_RECEIPT
+}
+
+enum class MainNavTab {
+    SURVEY,
+    GUIDE
+}
+
+enum class QuestionnaireViewMode {
+    LIST,
+    CARDS
 }
 
 enum class ServerStatus {
@@ -39,61 +51,87 @@ enum class ServerStatus {
 
 data class SurveyUiState(
     val step: SurveyStep = SurveyStep.PIN_VERIFICATION,
+    val activeTab: MainNavTab = MainNavTab.SURVEY,
     val serverStatus: ServerStatus = ServerStatus.CHECKING,
 
-    // Step 1: PIN
+    // Step 1: PIN & Welcome Confirmation
     val pinInput: String = "",
     val isVerifyingPin: Boolean = false,
     val pinError: String? = null,
     val verifiedPinInfo: PinValidationResponse? = null,
+    val showPinHelpDialog: Boolean = false,
+    val showPinVerifiedDialog: Boolean = false,
     val sessionSubmissionId: String = "",
 
-    // Step 2: Patient Identity
+    // Step 2: Patient Identity (Full Parity with Reference Form)
+    val surveyDate: String = defaultWitaDateStr(),
+    val surveyShift: String = defaultWitaShiftStr(),
     val patientName: String = "",
     val isAnonymous: Boolean = false,
+    val room: String = "",
     val gender: String = "Laki-laki",
     val age: String = "",
     val education: String = "SMA",
     val occupation: String = "LAINNYA",
-    val serviceUnit: String = "Rawat Inap",
+    val occupationOther: String = "",
+    val serviceKey: ServiceKey = ServiceKey.RAWAT_INAP,
+    val customServiceName: String = "",
     val identityError: String? = null,
 
-    // Step 3: 9-Aspect Questionnaire
+    // Step 2: Dynamic Unit-Specific Questionnaire (Single Scrollable Form by default)
+    val questionnaireViewMode: QuestionnaireViewMode = QuestionnaireViewMode.LIST,
     val currentAspectIndex: Int = 0,
     val answers: Map<String, Int> = emptyMap(),
 
-    // Step 4: Feedback & Submission
+    // Step 4: Feedback, Submission & Confirmation Modal
     val suggestion: String = "",
     val isSubmitting: Boolean = false,
     val submitError: String? = null,
+    val pendingLockReceipt: CompletedReceipt? = null,
 
     // Step 5: One-Time Completion Receipt
     val completedReceipt: CompletedReceipt? = null
 ) {
+    val activeQuestions: List<SurveyQuestionItem>
+        get() = SurveyCatalog.getQuestionsForService(serviceKey)
+
+    val resolvedServiceUnit: String
+        get() = if (serviceKey == ServiceKey.LAINNYA) {
+            customServiceName.trim().ifBlank { "Layanan Lainnya" }
+        } else {
+            SurveyCatalog.getServiceOption(serviceKey).label
+        }
+
     val answeredCount: Int
-        get() = answers.size
+        get() = activeQuestions.count { answers[it.id] in 1..4 }
 
     val allAspectsAnswered: Boolean
-        get() = SurveyCatalog.aspects.all { answers[it.id] in 1..4 }
+        get() = activeQuestions.isNotEmpty() && activeQuestions.all { answers[it.id] in 1..4 }
+
+    private val metrics
+        get() = SurveyCatalog.computeMetrics(activeQuestions, answers)
 
     val averageScore: Double
-        get() {
-            val valid = answers.values.filter { it in 1..4 }
-            if (valid.isEmpty()) return 0.0
-            val raw = valid.sum().toDouble() / valid.size
-            return (raw * 100.0).roundToInt() / 100.0
-        }
+        get() = metrics.averageScore
 
     val ikmScore: Double
-        get() {
-            val avg = averageScore
-            if (avg <= 0.0) return 0.0
-            val raw = (avg / 4.0) * 100.0
-            return (raw * 100.0).roundToInt() / 100.0
-        }
+        get() = metrics.ikmScore
 
     val mutuLayanan: String
-        get() = SurveyCatalog.computeIkmMutu(ikmScore)
+        get() = metrics.mutuLayanan
+
+    companion object {
+        fun defaultWitaDateStr(): String {
+            val tz = TimeZone.getTimeZone("Asia/Makassar")
+            return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(Date())
+        }
+
+        fun defaultWitaShiftStr(): String {
+            val tz = TimeZone.getTimeZone("Asia/Makassar")
+            val hour = SimpleDateFormat("HH", Locale.US).apply { timeZone = tz }.format(Date()).toIntOrNull() ?: 10
+            return if (hour < 14) SurveyCatalog.shiftOptions[0] else SurveyCatalog.shiftOptions[1]
+        }
+    }
 }
 
 class SurveyViewModel(application: Application) : AndroidViewModel(application) {
@@ -117,12 +155,18 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         step = SurveyStep.COMPLETED_RECEIPT,
+                        activeTab = MainNavTab.SURVEY,
                         completedReceipt = existingReceipt
                     )
                 }
             }
         }
         refreshServerStatus()
+    }
+
+    fun selectTab(tab: MainNavTab) {
+        if (_uiState.value.step == SurveyStep.COMPLETED_RECEIPT && tab == MainNavTab.GUIDE) return
+        _uiState.update { it.copy(activeTab = tab) }
     }
 
     fun refreshServerStatus() {
@@ -133,6 +177,10 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(serverStatus = if (online) ServerStatus.ONLINE else ServerStatus.OFFLINE)
             }
         }
+    }
+
+    fun setPinHelpVisible(visible: Boolean) {
+        _uiState.update { it.copy(showPinHelpDialog = visible) }
     }
 
     fun onPinChanged(input: String) {
@@ -153,24 +201,23 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
                 is RepoResult.Success -> {
                     val info = result.data
                     val regName = info.patientName?.trim().orEmpty()
-                    val regService = info.service?.trim().orEmpty()
-                    val matchedService = SurveyCatalog.serviceUnits.firstOrNull {
-                        it.equals(regService, ignoreCase = true) ||
-                            it.contains(regService, ignoreCase = true) ||
-                            regService.contains(it, ignoreCase = true)
-                    } ?: regService.ifBlank { "Rawat Inap" }
+                    val regRoom = info.room?.trim().orEmpty()
+                    val matchedKey = SurveyCatalog.mapServiceTextToKey(info.service)
 
                     _uiState.update {
                         it.copy(
                             isVerifyingPin = false,
                             pinError = null,
                             verifiedPinInfo = info,
+                            showPinVerifiedDialog = true,
                             sessionSubmissionId = generateArmSubmissionId(),
                             patientName = regName,
                             isAnonymous = false,
-                            serviceUnit = matchedService,
-                            serverStatus = ServerStatus.ONLINE,
-                            step = SurveyStep.PATIENT_IDENTITY
+                            room = regRoom,
+                            serviceKey = matchedKey,
+                            answers = emptyMap(),
+                            currentAspectIndex = 0,
+                            serverStatus = ServerStatus.ONLINE
                         )
                     }
                 }
@@ -186,6 +233,30 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun confirmPinVerifiedAndStart() {
+        _uiState.update {
+            it.copy(
+                showPinVerifiedDialog = false,
+                activeTab = MainNavTab.SURVEY,
+                identityError = null,
+                submitError = null,
+                step = SurveyStep.PATIENT_IDENTITY
+            )
+        }
+    }
+
+    fun dismissPinVerifiedDialog() {
+        _uiState.update { it.copy(showPinVerifiedDialog = false) }
+    }
+
+    fun onSurveyDateChanged(dateStr: String) {
+        _uiState.update { it.copy(surveyDate = dateStr) }
+    }
+
+    fun onSurveyShiftSelected(shift: String) {
+        _uiState.update { it.copy(surveyShift = shift) }
+    }
+
     fun onPatientNameChanged(name: String) {
         _uiState.update { it.copy(patientName = name, identityError = null) }
     }
@@ -198,6 +269,10 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
                 identityError = null
             )
         }
+    }
+
+    fun onRoomChanged(room: String) {
+        _uiState.update { it.copy(room = room, identityError = null) }
     }
 
     fun onGenderSelected(gender: String) {
@@ -217,70 +292,91 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(occupation = occupation) }
     }
 
-    fun onServiceUnitSelected(service: String) {
-        _uiState.update { it.copy(serviceUnit = service) }
+    fun onOccupationOtherChanged(other: String) {
+        _uiState.update { it.copy(occupationOther = other) }
     }
 
-    fun proceedFromIdentityToQuestionnaire() {
-        val state = _uiState.value
-        val ageNum = state.age.toIntOrNull()
-        if (state.age.isNotBlank() && (ageNum == null || ageNum < 1 || ageNum > 120)) {
-            _uiState.update { it.copy(identityError = "Usia harus antara 1 sampai 120 tahun.") }
-            return
-        }
+    fun onServiceKeySelected(key: ServiceKey) {
         _uiState.update {
-            it.copy(
-                identityError = null,
-                step = SurveyStep.QUESTIONNAIRE
+            if (it.serviceKey == key) it
+            else it.copy(
+                serviceKey = key,
+                answers = emptyMap(),
+                currentAspectIndex = 0,
+                submitError = null
             )
         }
     }
 
-    fun selectAspectIndex(index: Int) {
-        val clamped = index.coerceIn(0, SurveyCatalog.aspects.lastIndex)
-        _uiState.update { it.copy(currentAspectIndex = clamped) }
+    fun onCustomServiceNameChanged(name: String) {
+        _uiState.update { it.copy(customServiceName = name) }
     }
 
-    fun selectAnswer(aspectId: String, score: Int, autoAdvance: Boolean = false) {
+    fun validateIdentityFields(): Boolean {
+        val state = _uiState.value
+        val ageNum = state.age.toIntOrNull()
+        if (state.age.isNotBlank() && (ageNum == null || ageNum < 1 || ageNum > 120)) {
+            _uiState.update { it.copy(identityError = "Usia harus antara 1 sampai 120 tahun.") }
+            return false
+        }
+        _uiState.update { it.copy(identityError = null) }
+        return true
+    }
+
+    fun setQuestionnaireViewMode(mode: QuestionnaireViewMode) {
+        _uiState.update { it.copy(questionnaireViewMode = mode) }
+    }
+
+    fun selectAspectIndex(index: Int) {
+        val maxIdx = _uiState.value.activeQuestions.lastIndex.coerceAtLeast(0)
+        _uiState.update { it.copy(currentAspectIndex = index.coerceIn(0, maxIdx)) }
+    }
+
+    fun selectAnswer(questionId: String, score: Int, autoAdvance: Boolean = false) {
         _uiState.update { state ->
-            val updated = state.answers.toMutableMap().apply { put(aspectId, score) }
-            val nextIdx = if (autoAdvance && state.currentAspectIndex < SurveyCatalog.aspects.lastIndex) {
+            val updated = state.answers.toMutableMap().apply { put(questionId, score) }
+            val maxIdx = state.activeQuestions.lastIndex.coerceAtLeast(0)
+            val nextIdx = if (autoAdvance && state.currentAspectIndex < maxIdx) {
                 state.currentAspectIndex + 1
             } else {
                 state.currentAspectIndex
             }
-            state.copy(answers = updated, currentAspectIndex = nextIdx)
+            state.copy(
+                answers = updated,
+                currentAspectIndex = nextIdx,
+                submitError = null
+            )
         }
     }
 
-    fun goToNextAspectOrReview() {
+    fun goToNextAspectInFocusMode() {
         val state = _uiState.value
-        if (state.currentAspectIndex < SurveyCatalog.aspects.lastIndex) {
+        val questions = state.activeQuestions
+        if (state.currentAspectIndex < questions.lastIndex) {
             _uiState.update { it.copy(currentAspectIndex = it.currentAspectIndex + 1) }
-        } else if (state.allAspectsAnswered) {
-            _uiState.update { it.copy(step = SurveyStep.FEEDBACK_REVIEW, submitError = null) }
         } else {
-            val firstUnanswered = SurveyCatalog.aspects.indexOfFirst { state.answers[it.id] == null }
+            val firstUnanswered = questions.indexOfFirst { state.answers[it.id] == null }
             if (firstUnanswered >= 0) {
                 _uiState.update { it.copy(currentAspectIndex = firstUnanswered) }
             }
         }
     }
 
-    fun goToPreviousAspectOrIdentity() {
+    fun goToPreviousAspectInFocusMode() {
         val state = _uiState.value
         if (state.currentAspectIndex > 0) {
             _uiState.update { it.copy(currentAspectIndex = it.currentAspectIndex - 1) }
-        } else {
-            _uiState.update { it.copy(step = SurveyStep.PATIENT_IDENTITY) }
         }
     }
 
-    fun editAspectFromReview(aspectIndex: Int) {
+    fun resetSurveyFormFields() {
         _uiState.update {
             it.copy(
-                currentAspectIndex = aspectIndex.coerceIn(0, SurveyCatalog.aspects.lastIndex),
-                step = SurveyStep.QUESTIONNAIRE
+                answers = emptyMap(),
+                suggestion = "",
+                currentAspectIndex = 0,
+                identityError = null,
+                submitError = null
             )
         }
     }
@@ -289,19 +385,65 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(suggestion = text.take(600)) }
     }
 
+    fun proceedFromIdentityToQuestionnaire() {
+        if (validateIdentityFields()) {
+            _uiState.update { it.copy(step = SurveyStep.QUESTIONNAIRE, identityError = null) }
+        }
+    }
+
+    fun goToPreviousAspectOrIdentity() {
+        val state = _uiState.value
+        if (state.questionnaireViewMode == QuestionnaireViewMode.CARDS && state.currentAspectIndex > 0) {
+            _uiState.update { it.copy(currentAspectIndex = it.currentAspectIndex - 1) }
+        } else {
+            _uiState.update { it.copy(step = SurveyStep.PATIENT_IDENTITY) }
+        }
+    }
+
+    fun goToNextAspectOrReview() {
+        val state = _uiState.value
+        val questions = state.activeQuestions
+        if (state.questionnaireViewMode == QuestionnaireViewMode.CARDS && state.currentAspectIndex < questions.lastIndex) {
+            _uiState.update { it.copy(currentAspectIndex = it.currentAspectIndex + 1) }
+        } else {
+            if (state.allAspectsAnswered) {
+                _uiState.update { it.copy(step = SurveyStep.FEEDBACK_REVIEW, submitError = null) }
+            } else {
+                val firstUnanswered = questions.indexOfFirst { state.answers[it.id] == null }
+                if (firstUnanswered >= 0) {
+                    _uiState.update {
+                        it.copy(
+                            questionnaireViewMode = QuestionnaireViewMode.CARDS,
+                            currentAspectIndex = firstUnanswered
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun editAspectFromReview(index: Int) {
+        val maxIdx = _uiState.value.activeQuestions.lastIndex.coerceAtLeast(0)
+        _uiState.update {
+            it.copy(
+                step = SurveyStep.QUESTIONNAIRE,
+                questionnaireViewMode = QuestionnaireViewMode.CARDS,
+                currentAspectIndex = index.coerceIn(0, maxIdx)
+            )
+        }
+    }
+
     fun navigateBack() {
         val current = _uiState.value
         when (current.step) {
             SurveyStep.PATIENT_IDENTITY -> _uiState.update {
-                it.copy(step = SurveyStep.PIN_VERIFICATION, pinError = null)
+                it.copy(step = SurveyStep.PIN_VERIFICATION, pinError = null, submitError = null)
             }
-            SurveyStep.QUESTIONNAIRE -> goToPreviousAspectOrIdentity()
+            SurveyStep.QUESTIONNAIRE -> _uiState.update {
+                it.copy(step = SurveyStep.PATIENT_IDENTITY, identityError = null)
+            }
             SurveyStep.FEEDBACK_REVIEW -> _uiState.update {
-                it.copy(
-                    step = SurveyStep.QUESTIONNAIRE,
-                    currentAspectIndex = SurveyCatalog.aspects.lastIndex,
-                    submitError = null
-                )
+                it.copy(step = SurveyStep.QUESTIONNAIRE, submitError = null)
             }
             SurveyStep.PIN_VERIFICATION, SurveyStep.COMPLETED_RECEIPT -> Unit
         }
@@ -311,14 +453,21 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         if (!state.allAspectsAnswered || state.isSubmitting) return
 
-        val tz = TimeZone.getTimeZone("Asia/Makassar")
-        val now = Date()
-        val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(now)
-        val hourWita = SimpleDateFormat("HH", Locale.US).apply { timeZone = tz }.format(now).toIntOrNull() ?: 10
-        val shiftStr = when (hourWita) {
-            in 8..13 -> "08.00 – 14.00 WITA"
-            in 14..19 -> "14.00 – 20.00 WITA"
-            else -> "20.00 – 08.00 WITA"
+        val questions = state.activeQuestions
+        val computed = SurveyCatalog.computeMetrics(questions, state.answers)
+        val pointMap = computed.pointAverages
+
+        val answeredDetails = questions.mapIndexed { idx, q ->
+            val score = state.answers[q.id] ?: 0
+            val optLabel = q.options.firstOrNull { it.value == score }?.label ?: "Nilai $score"
+            AnsweredDetailItem(
+                qIndex = idx + 1,
+                id = q.id,
+                aspek = q.aspek,
+                uraian = q.uraian,
+                score = score,
+                label = optLabel
+            )
         }
 
         val finalPatientName = if (state.isAnonymous || state.patientName.isBlank()) {
@@ -328,9 +477,9 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
         }
         val cleanPin = state.verifiedPinInfo?.pin?.ifBlank { state.pinInput } ?: state.pinInput
         val subId = state.sessionSubmissionId.ifBlank { generateArmSubmissionId() }
-        val avg = state.averageScore
-        val ikm = state.ikmScore
-        val mutu = state.mutuLayanan
+        val dateStr = state.surveyDate.ifBlank { SurveyUiState.defaultWitaDateStr() }
+        val shiftStr = state.surveyShift.ifBlank { SurveyUiState.defaultWitaShiftStr() }
+        val serviceLabel = state.resolvedServiceUnit
 
         val request = SurveySubmissionRequest(
             id = subId,
@@ -340,23 +489,26 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             tanggalSurvei = dateStr,
             jamSurvei = shiftStr,
             namaPasien = finalPatientName,
+            ruangan = state.room.trim(),
             jenisKelamin = state.gender,
             pendidikan = state.education,
             usia = state.age.ifBlank { "-" },
             pekerjaan = state.occupation,
-            jenisLayanan = state.serviceUnit,
-            q1 = state.answers["q1"] ?: 0,
-            q2 = state.answers["q2"] ?: 0,
-            q3 = state.answers["q3"] ?: 0,
-            q4 = state.answers["q4"] ?: 0,
-            q5 = state.answers["q5"] ?: 0,
-            q6 = state.answers["q6"] ?: 0,
-            q7 = state.answers["q7"] ?: 0,
-            q8 = state.answers["q8"] ?: 0,
-            q9 = state.answers["q9"] ?: 0,
-            averageScore = avg,
-            ikmScore = ikm,
-            mutuLayanan = mutu,
+            pekerjaanLainnya = if (state.occupation == "LAINNYA") state.occupationOther.trim() else null,
+            jenisLayanan = serviceLabel,
+            answeredDetails = answeredDetails,
+            q1 = pointMap["q1"] ?: 0.0,
+            q2 = pointMap["q2"] ?: 0.0,
+            q3 = pointMap["q3"] ?: 0.0,
+            q4 = pointMap["q4"] ?: 0.0,
+            q5 = pointMap["q5"] ?: 0.0,
+            q6 = pointMap["q6"] ?: 0.0,
+            q7 = pointMap["q7"] ?: 0.0,
+            q8 = pointMap["q8"] ?: 0.0,
+            q9 = pointMap["q9"] ?: 0.0,
+            averageScore = computed.averageScore,
+            ikmScore = computed.ikmScore,
+            mutuLayanan = computed.mutuLayanan,
             saran = state.suggestion.trim().ifBlank { "-" }
         )
 
@@ -364,12 +516,13 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             submissionId = subId,
             pin = cleanPin,
             patientName = finalPatientName,
-            serviceUnit = state.serviceUnit,
+            room = state.room.trim(),
+            serviceUnit = serviceLabel,
             dateStr = dateStr,
             timeStr = shiftStr,
-            averageScore = avg,
-            ikmScore = ikm,
-            mutuLayanan = mutu
+            averageScore = computed.averageScore,
+            ikmScore = computed.ikmScore,
+            mutuLayanan = computed.mutuLayanan
         )
 
         viewModelScope.launch {
@@ -377,12 +530,12 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
             when (val result = repository.submitSurvey(request, receipt)) {
                 is RepoResult.Success -> {
                     val savedId = result.data.surveyId?.takeIf { it.isNotBlank() } ?: subId
+                    val savedReceipt = receipt.copy(submissionId = savedId)
                     _uiState.update {
                         it.copy(
                             isSubmitting = false,
                             submitError = null,
-                            completedReceipt = receipt.copy(submissionId = savedId),
-                            step = SurveyStep.COMPLETED_RECEIPT
+                            pendingLockReceipt = savedReceipt
                         )
                     }
                 }
@@ -395,6 +548,18 @@ class SurveyViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
+        }
+    }
+
+    fun confirmFinishAndLock() {
+        val lockedReceipt = _uiState.value.pendingLockReceipt ?: return
+        _uiState.update {
+            it.copy(
+                pendingLockReceipt = null,
+                completedReceipt = lockedReceipt,
+                activeTab = MainNavTab.SURVEY,
+                step = SurveyStep.COMPLETED_RECEIPT
+            )
         }
     }
 

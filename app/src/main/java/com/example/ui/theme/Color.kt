@@ -40,3 +40,7 @@ val Rating1Color = Color(0xFFDC2626)
 val Rating2Color = Color(0xFFD97706)
 val Rating3Color = Color(0xFF0284C7)
 val Rating4Color = Color(0xFF059669)
+
+// Ruang Mawar Botanical Watermark Accent
+val RoseMawar = Color(0xFFE11D48)
+val RoseMawarDeep = Color(0xFF9F1239)

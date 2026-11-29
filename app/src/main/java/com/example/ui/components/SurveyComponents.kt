@@ -30,10 +30,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.SentimentDissatisfied
-import androidx.compose.material.icons.filled.SentimentNeutral
-import androidx.compose.material.icons.filled.SentimentSatisfied
-import androidx.compose.material.icons.filled.SentimentVerySatisfied
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,13 +46,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.ui.ServerStatus
 import com.example.ui.theme.MintAccent
 import com.example.ui.theme.Rating1Color
@@ -81,13 +77,13 @@ fun OnlineStatusPill(
             MaterialTheme.colorScheme.secondaryContainer,
             MaterialTheme.colorScheme.onSecondaryContainer,
             Icons.Default.CloudDone,
-            "Server Aktif"
+            "Online"
         )
         ServerStatus.OFFLINE -> Quad(
             MaterialTheme.colorScheme.errorContainer,
             MaterialTheme.colorScheme.onErrorContainer,
             Icons.Default.CloudOff,
-            "Cek Koneksi"
+            "Offline"
         )
     }
 
@@ -100,21 +96,21 @@ fun OnlineStatusPill(
         shape = RoundedCornerShape(50)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(15.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = contentColor,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.Bold
             )
         }
     }
@@ -344,6 +340,7 @@ fun SelectablePillGroup(
 fun RatingOptionCard(
     score: Int,
     label: String,
+    emoji: String,
     isSelected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -353,12 +350,6 @@ fun RatingOptionCard(
         2 -> Rating2Color
         3 -> Rating3Color
         else -> Rating4Color
-    }
-    val icon: ImageVector = when (score) {
-        1 -> Icons.Default.SentimentDissatisfied
-        2 -> Icons.Default.SentimentNeutral
-        3 -> Icons.Default.SentimentSatisfied
-        else -> Icons.Default.SentimentVerySatisfied
     }
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) accentColor.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
@@ -386,23 +377,21 @@ fun RatingOptionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(
-                        if (isSelected) accentColor else accentColor.copy(alpha = 0.12f)
+                        if (isSelected) accentColor.copy(alpha = 0.22f) else accentColor.copy(alpha = 0.10f)
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (isSelected) Color.White else accentColor,
-                    modifier = Modifier.size(24.dp)
+                Text(
+                    text = emoji,
+                    fontSize = 22.sp
                 )
             }
 
@@ -451,22 +440,23 @@ fun RatingOptionCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AspectStepChipsRow(
-    total: Int,
+    questionIds: List<String>,
     currentIndex: Int,
     answeredKeys: Set<String>,
     onSelectIndex: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        for (i in 0 until total) {
-            val aspectKey = "q${i + 1}"
+        questionIds.forEachIndexed { i, qId ->
             val isCurrent = i == currentIndex
-            val isAnswered = answeredKeys.contains(aspectKey)
+            val isAnswered = answeredKeys.contains(qId)
 
             val bgColor = when {
                 isCurrent -> MaterialTheme.colorScheme.primary
@@ -481,12 +471,11 @@ fun AspectStepChipsRow(
 
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
+                    .size(width = 40.dp, height = 40.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(bgColor)
                     .border(
-                        width = if (isCurrent) 0.dp else if (isAnswered) 1.dp else 0.dp,
+                        width = if (!isCurrent && isAnswered) 1.dp else 0.dp,
                         color = if (isAnswered && !isCurrent) MintAccent.copy(alpha = 0.5f) else Color.Transparent,
                         shape = RoundedCornerShape(10.dp)
                     )

@@ -25,6 +25,7 @@ class LocalOneTimeStore(private val context: Context) {
         val LAST_SUBMISSION_ID = stringPreferencesKey("last_submission_id")
         val LAST_PIN = stringPreferencesKey("last_pin")
         val LAST_PATIENT_NAME = stringPreferencesKey("last_patient_name")
+        val LAST_ROOM = stringPreferencesKey("last_room")
         val LAST_SERVICE_UNIT = stringPreferencesKey("last_service_unit")
         val LAST_DATE_STR = stringPreferencesKey("last_date_str")
         val LAST_TIME_STR = stringPreferencesKey("last_time_str")
@@ -39,6 +40,7 @@ class LocalOneTimeStore(private val context: Context) {
             submissionId = subId,
             pin = prefs[Keys.LAST_PIN].orEmpty(),
             patientName = prefs[Keys.LAST_PATIENT_NAME].orEmpty(),
+            room = prefs[Keys.LAST_ROOM].orEmpty(),
             serviceUnit = prefs[Keys.LAST_SERVICE_UNIT].orEmpty(),
             dateStr = prefs[Keys.LAST_DATE_STR].orEmpty(),
             timeStr = prefs[Keys.LAST_TIME_STR].orEmpty(),
@@ -99,6 +101,7 @@ class LocalOneTimeStore(private val context: Context) {
             prefs[Keys.LAST_SUBMISSION_ID] = receipt.submissionId
             prefs[Keys.LAST_PIN] = maskedPin
             prefs[Keys.LAST_PATIENT_NAME] = receipt.patientName
+            prefs[Keys.LAST_ROOM] = receipt.room
             prefs[Keys.LAST_SERVICE_UNIT] = receipt.serviceUnit
             prefs[Keys.LAST_DATE_STR] = receipt.dateStr
             prefs[Keys.LAST_TIME_STR] = receipt.timeStr
@@ -123,6 +126,7 @@ class LocalOneTimeStore(private val context: Context) {
             prefs.remove(Keys.LAST_SUBMISSION_ID)
             prefs.remove(Keys.LAST_PIN)
             prefs.remove(Keys.LAST_PATIENT_NAME)
+            prefs.remove(Keys.LAST_ROOM)
             prefs.remove(Keys.LAST_SERVICE_UNIT)
             prefs.remove(Keys.LAST_DATE_STR)
             prefs.remove(Keys.LAST_TIME_STR)
