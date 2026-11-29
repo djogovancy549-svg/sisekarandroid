@@ -5,6 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -17,7 +19,9 @@ private val Context.sisekarDataStore: DataStore<Preferences> by preferencesDataS
 class LocalOneTimeStore(private val context: Context) {
 
     private object Keys {
-        val USED_PINS = stringSetPreferencesKey("used_pins")
+        val USED_PIN_HASHES = stringSetPreferencesKey("used_pin_hashes")
+        val FAILED_PIN_ATTEMPTS = intPreferencesKey("failed_pin_attempts")
+        val LOCKOUT_UNTIL_MS = longPreferencesKey("lockout_until_ms")
         val LAST_SUBMISSION_ID = stringPreferencesKey("last_submission_id")
         val LAST_PIN = stringPreferencesKey("last_pin")
         val LAST_PATIENT_NAME = stringPreferencesKey("last_patient_name")
@@ -45,19 +49,55 @@ class LocalOneTimeStore(private val context: Context) {
     }
 
     suspend fun isPinUsedLocally(cleanPin: String): Boolean {
-        val used = context.sisekarDataStore.data.first()[Keys.USED_PINS].orEmpty()
-        return used.contains(cleanPin)
+        val hashed = SecurityUtils.sha256Pin(cleanPin)
+        val used = context.sisekarDataStore.data.first()[Keys.USED_PIN_HASHES].orEmpty()
+        return used.contains(hashed)
     }
 
-    suspend fun markPinUsedAndSaveReceipt(receipt: CompletedReceipt) {
+    suspend fun getRemainingLockoutSeconds(nowMs: Long = System.currentTimeMillis()): Long {
+        val until = context.sisekarDataStore.data.first()[Keys.LOCKOUT_UNTIL_MS] ?: 0L
+        if (until <= nowMs) return 0L
+        return ((until - nowMs) + 999L) / 1000L
+    }
+
+    suspend fun recordFailedPinAttempt(nowMs: Long = System.currentTimeMillis()): Long {
+        var lockoutSeconds = 0L
         context.sisekarDataStore.edit { prefs ->
-            val currentUsed = prefs[Keys.USED_PINS].orEmpty().toMutableSet()
-            if (receipt.pin.isNotBlank()) {
-                currentUsed.add(receipt.pin)
+            val attempts = (prefs[Keys.FAILED_PIN_ATTEMPTS] ?: 0) + 1
+            prefs[Keys.FAILED_PIN_ATTEMPTS] = attempts
+            lockoutSeconds = when {
+                attempts >= 8 -> 300L
+                attempts >= 5 -> 60L
+                else -> 0L
             }
-            prefs[Keys.USED_PINS] = currentUsed
+            if (lockoutSeconds > 0L) {
+                prefs[Keys.LOCKOUT_UNTIL_MS] = nowMs + (lockoutSeconds * 1000L)
+            }
+        }
+        return lockoutSeconds
+    }
+
+    suspend fun resetPinRateLimit() {
+        context.sisekarDataStore.edit { prefs ->
+            prefs.remove(Keys.FAILED_PIN_ATTEMPTS)
+            prefs.remove(Keys.LOCKOUT_UNTIL_MS)
+        }
+    }
+
+    suspend fun markPinUsedAndSaveReceipt(
+        receipt: CompletedReceipt,
+        rawPinForHash: String = receipt.pin
+    ) {
+        val cleanPin = rawPinForHash.filter { it.isDigit() }
+        val maskedPin = SecurityUtils.maskPin(cleanPin)
+        context.sisekarDataStore.edit { prefs ->
+            val currentUsed = prefs[Keys.USED_PIN_HASHES].orEmpty().toMutableSet()
+            if (cleanPin.isNotBlank()) {
+                currentUsed.add(SecurityUtils.sha256Pin(cleanPin))
+            }
+            prefs[Keys.USED_PIN_HASHES] = currentUsed
             prefs[Keys.LAST_SUBMISSION_ID] = receipt.submissionId
-            prefs[Keys.LAST_PIN] = receipt.pin
+            prefs[Keys.LAST_PIN] = maskedPin
             prefs[Keys.LAST_PATIENT_NAME] = receipt.patientName
             prefs[Keys.LAST_SERVICE_UNIT] = receipt.serviceUnit
             prefs[Keys.LAST_DATE_STR] = receipt.dateStr
@@ -70,10 +110,11 @@ class LocalOneTimeStore(private val context: Context) {
 
     suspend fun markPinUsedOnly(cleanPin: String) {
         if (cleanPin.isBlank()) return
+        val hashed = SecurityUtils.sha256Pin(cleanPin)
         context.sisekarDataStore.edit { prefs ->
-            val currentUsed = prefs[Keys.USED_PINS].orEmpty().toMutableSet()
-            currentUsed.add(cleanPin)
-            prefs[Keys.USED_PINS] = currentUsed
+            val currentUsed = prefs[Keys.USED_PIN_HASHES].orEmpty().toMutableSet()
+            currentUsed.add(hashed)
+            prefs[Keys.USED_PIN_HASHES] = currentUsed
         }
     }
 
