@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">SISEKAR</string>
+    <string name="hospital_name">RSUD Aeramo</string>
+    <string name="hospital_region">Kabupaten Nagekeo</string>
+    <string name="survey_subtitle">Survei Kepuasan Pasien Sekali Pakai</string>
+    <string name="pin_section_title">Verifikasi PIN Pasien</string>
+    <string name="pin_helper_text">Masukkan 4–6 digit PIN sekali pakai dari petugas RSUD Aeramo.</string>
+    <string name="verify_pin_button">Verifikasi PIN</string>
+    <string name="submit_survey_button">Kirim Survei Sekarang</string>
+</resources>

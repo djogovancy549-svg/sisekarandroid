@@ -1,0 +1,6 @@
+{
+  "name": "SISEKAR",
+  "description": "Aplikasi Survei Kepuasan Pasien Sekali Pakai (IKM) RSUD Aeramo Kabupaten Nagekeo",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

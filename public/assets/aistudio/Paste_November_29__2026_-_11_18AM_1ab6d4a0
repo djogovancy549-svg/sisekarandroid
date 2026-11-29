@@ -1,0 +1,932 @@
+/**
+ * ==============================================================================
+ * KUESIONER SURVEI KEPUASAN PASIEN & DASHBOARD ADMIN EKSEKUTIF PRO
+ * RUMAH SAKIT UMUM DAERAH (RSUD) AERAMO - KABUPATEN NAGEKEO
+ * FILE: Code.gs   (versi 9 aspek: Q1 - Q9)
+ * ==============================================================================
+ * LAYOUT KOLOM TAB Data_Survei_Aeramo (indeks 0-based, 25 kolom):
+ *  0 TIMESTAMP | 1 SUBMISSION_ID | 2 TANGGAL | 3 JAM | 4 NAMA | 5 JK | 6 PENDIDIKAN
+ *  7 USIA | 8 PEKERJAAN | 9 JENIS_LAYANAN | 10-18 Q1..Q9 | 19 RATA_RATA_SKOR
+ *  20 INDEKS_IKM | 21 MUTU_LAYANAN | 22 SARAN | 23 STATUS | 24 PERANGKAT
+ *
+ * PENTING: Untuk fitur hapus data, isi Script Property bernama DELETE_PIN
+ * (Project Settings > Script Properties).
+ */
+
+const SHEET_NAME_RESPONSES = "Data_Survei_Aeramo";
+const SHEET_NAME_ARCHIVE = "Arsip_Mingguan_Survei";
+const SHEET_NAME_PINS = "PIN_PASIEN";
+const SHEET_NAME_DASHBOARD = "Dashboard_IKM";
+const TZ = "Asia/Makassar";
+const NUM_Q = 9;
+
+function getResponseHeaders_() {
+  return [
+    "TIMESTAMP", "SUBMISSION_ID", "TANGGAL_SURVEI", "JAM_SURVEI",
+    "NAMA_PASIEN", "JENIS_KELAMIN", "PENDIDIKAN", "USIA",
+    "PEKERJAAN", "JENIS_LAYANAN",
+    "Q1_PERSYARATAN", "Q2_PROSEDUR", "Q3_WAKTU", "Q4_BIAYA",
+    "Q5_KOMPETENSI", "Q6_INFORMASI", "Q7_PERILAKU", "Q8_FASILITAS", "Q9_PENANGANAN_KELUHAN",
+    "RATA_RATA_SKOR", "INDEKS_IKM", "MUTU_LAYANAN",
+    "SARAN_MASUKAN", "STATUS", "PERANGKAT"
+  ];
+}
+
+function onOpen() {
+  const ui = SpreadsheetApp.getUi();
+  ui.createMenu("📊 SISEKAR RSUD Aeramo")
+    .addItem("🛠️ Pasang Header & Perbaiki Data Sheet", "repairAndSetupHeadersAuto")
+    .addSeparator()
+    .addItem("🔑 Buat 10 PIN Pasien Baru", "generate10PinsMenu")
+    .addItem("🔑 Buat 50 PIN Pasien Baru", "generate50PinsMenu")
+    .addItem("📋 Siapkan Tab Sheet PIN_PASIEN", "setupPinSheetManual")
+    .addSeparator()
+    .addItem("🔄 Jalankan Rotasi & Arsip Mingguan", "rotasiMingguanOtomatis")
+    .addToUi();
+}
+
+function styleHeaderRow_(sheet, cols, color) {
+  sheet.getRange(1, 1, 1, cols).setBackground(color || "#1e3a8a").setFontColor("#ffffff").setFontWeight("bold");
+  sheet.setFrozenRows(1);
+}
+
+function ensureResponseSheetHeaders(sheet) {
+  if (!sheet) return;
+  const headers = getResponseHeaders_();
+
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    styleHeaderRow_(sheet, headers.length);
+    return;
+  }
+
+  // Cek apakah baris 1 adalah header atau data pasien
+  const cellA1 = String(sheet.getRange(1, 1).getValue() || "");
+  const cellB1 = String(sheet.getRange(1, 2).getValue() || "");
+
+  const isDataRow = cellA1.indexOf("/") !== -1 || cellA1.indexOf("-") !== -1 || cellB1.indexOf("ARM-") !== -1 || cellB1.indexOf("sub_") !== -1;
+  const isHeaderRow = cellA1.toUpperCase().indexOf("TIME") !== -1 || cellB1.toUpperCase().indexOf("ID") !== -1;
+
+  if (isDataRow && !isHeaderRow) {
+    sheet.insertRowBefore(1);
+  }
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  styleHeaderRow_(sheet, headers.length);
+}
+
+function repairAndSetupHeadersAuto() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return;
+  let sheet = ss.getSheetByName(SHEET_NAME_RESPONSES);
+  if (!sheet) sheet = ss.insertSheet(SHEET_NAME_RESPONSES);
+  ensureResponseSheetHeaders(sheet);
+
+  // Hitung ulang Skor, IKM, Mutu bila kosong (Q1..Q9 = indeks 10..18)
+  const lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    const values = sheet.getRange(2, 1, lastRow - 1, 25).getValues();
+    for (let i = 0; i < values.length; i++) {
+      const rowIdx = i + 2;
+      const active = [];
+      for (let c = 10; c <= 18; c++) {
+        const v = Number(values[i][c]) || 0;
+        if (v > 0) active.push(v);
+      }
+      const vScore = Number(values[i][19]) ||
+        (active.length > 0 ? Number((active.reduce(function(a, b) { return a + b; }, 0) / active.length).toFixed(2)) : 0);
+      const vIkm = Number(values[i][20]) || (vScore > 0 ? Number((vScore / 4 * 100).toFixed(2)) : 0);
+
+      sheet.getRange(rowIdx, 20).setValue(vScore);
+      sheet.getRange(rowIdx, 21).setValue(vIkm);
+      if (!values[i][21] || values[i][21] === "-") {
+        sheet.getRange(rowIdx, 22).setValue(vIkm >= 88.31 ? "Sangat Baik (A)" : (vIkm >= 76.61 ? "Baik (B)" : (vIkm >= 65.0 ? "Cukup (C)" : "Kurang Baik (D)")));
+      }
+    }
+  }
+
+  SpreadsheetApp.getUi().alert("✓ Header resmi (Q1-Q9) berhasil dipasang & seluruh data survei terhubung ke Dashboard!");
+}
+
+// -----------------------------------------------------------------------------
+// MANAJEMEN PIN
+// -----------------------------------------------------------------------------
+function findPinSheet(ss) {
+  if (!ss) return null;
+  let pinSheet = ss.getSheetByName(SHEET_NAME_PINS);
+  if (pinSheet) return pinSheet;
+
+  const allSheets = ss.getSheets();
+  for (let s = 0; s < allSheets.length; s++) {
+    const name = allSheets[s].getName().toLowerCase().trim();
+    if (name === "pin" || name.indexOf("pin") !== -1) return allSheets[s];
+  }
+  return ensurePinSheetExists(ss);
+}
+
+function setupPinSheetManual() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensurePinSheetExists(ss);
+  SpreadsheetApp.getUi().alert("✓ Tab 'PIN_PASIEN' berhasil disiapkan!");
+}
+
+function ensurePinSheetExists(ss) {
+  if (!ss) return null;
+  let pinSheet = ss.getSheetByName(SHEET_NAME_PINS);
+  if (!pinSheet) pinSheet = ss.insertSheet(SHEET_NAME_PINS);
+
+  if (pinSheet.getLastRow() < 1) {
+    const headers = [
+      "PIN (6 DIGIT)", "STATUS", "NAMA_PASIEN_TERDAFTAR", "LAYANAN_TERDAFTAR",
+      "KAMAR / RUANGAN", "DIBUAT_PADA", "DIGUNAKAN_PADA", "NAMA_RESPONDEN_SURVEI",
+      "LAYANAN_SURVEI", "SKOR_IKM", "SUBMISSION_ID", "KETERANGAN / CATATAN"
+    ];
+    pinSheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    styleHeaderRow_(pinSheet, headers.length);
+  }
+  return pinSheet;
+}
+
+function generate10PinsMenu() {
+  generatePinsInSheet(10, "Menu Google Sheet");
+  SpreadsheetApp.getUi().alert("✓ Berhasil membuat 10 PIN baru di tab 'PIN_PASIEN'!");
+}
+
+function generate50PinsMenu() {
+  generatePinsInSheet(50, "Batch 50 PIN");
+  SpreadsheetApp.getUi().alert("✓ Berhasil membuat 50 PIN baru di tab 'PIN_PASIEN'!");
+}
+
+function generatePinsInSheet(count, defaultLabel) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return;
+  const sheet = findPinSheet(ss);
+  if (!sheet) return;
+
+  const existingValues = sheet.getLastRow() > 1
+    ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues().map(function(r) { return String(r[0]).replace(/\D/g, ""); })
+    : [];
+  const existingSet = {};
+  existingValues.forEach(function(p) { existingSet[p] = true; });
+
+  const rows = [];
+  const nowStr = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd HH:mm:ss 'WITA'");
+
+  for (let i = 0; i < count; i++) {
+    let pinCode = String(Math.floor(100000 + Math.random() * 900000));
+    while (existingSet[pinCode]) {
+      pinCode = String(Math.floor(100000 + Math.random() * 900000));
+    }
+    existingSet[pinCode] = true;
+    rows.push(["'" + pinCode, "AKTIF", "", "Rawat Inap", "", nowStr, "", "", "", "", "", defaultLabel || "Batch PIN"]);
+  }
+
+  if (rows.length > 0) {
+    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, 12).setValues(rows);
+  }
+}
+
+function addNewPatientPinDirect(patientName, service, room, notes, customPin) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return { success: false, message: "Spreadsheet tidak terhubung." };
+    const sheet = findPinSheet(ss);
+    if (!sheet) return { success: false, message: "Tab PIN_PASIEN tidak ditemukan." };
+
+    const nowStr = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd HH:mm:ss 'WITA'");
+    let finalPin = String(customPin || "").trim().replace(/\D/g, "");
+    if (!finalPin || finalPin.length < 4) {
+      finalPin = String(Math.floor(100000 + Math.random() * 900000));
+    }
+
+    const newRow = [
+      "'" + finalPin, "AKTIF", String(patientName || "").trim(),
+      String(service || "Rawat Inap").trim(), String(room || "").trim(),
+      nowStr, "", "", "", "", "", String(notes || "Web Portal Admin").trim()
+    ];
+    sheet.appendRow(newRow);
+    return { success: true, message: "PIN " + finalPin + " berhasil didaftarkan!", pin: finalPin };
+  } catch (err) {
+    return { success: false, message: err.toString() };
+  }
+}
+
+function generateBatchPinsDirect(count, label) {
+  try {
+    const num = Math.min(Math.max(Number(count) || 10, 1), 100);
+    generatePinsInSheet(num, label || "Batch Web Admin");
+    return { success: true, count: num, message: "Berhasil membuat " + num + " PIN baru!" };
+  } catch (err) {
+    return { success: false, message: err.toString() };
+  }
+}
+
+function togglePinStatus(pinToChange, newStatus) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = findPinSheet(ss);
+    if (!sheet || sheet.getLastRow() <= 1) return { success: false, message: "Sheet kosong" };
+
+    const cleanPin = String(pinToChange || "").replace(/\D/g, "");
+    const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
+
+    for (let i = 0; i < values.length; i++) {
+      const pinInCell = String(values[i][0] || "").replace(/\D/g, "");
+      if (pinInCell === cleanPin) {
+        sheet.getRange(i + 2, 2).setValue(newStatus);
+        return { success: true, message: "Status PIN " + cleanPin + " diubah menjadi " + newStatus };
+      }
+    }
+    return { success: false, message: "PIN tidak ditemukan" };
+  } catch (err) {
+    return { success: false, message: err.toString() };
+  }
+}
+
+function deletePinFromSheet(pinToDelete) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return { success: false, message: "Spreadsheet tidak terdeteksi" };
+    const sheet = findPinSheet(ss);
+    if (!sheet || sheet.getLastRow() <= 1) return { success: false, message: "Sheet kosong" };
+
+    const cleanPin = String(pinToDelete || "").replace(/\D/g, "");
+    const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
+
+    for (let i = 0; i < values.length; i++) {
+      const pinInCell = String(values[i][0] || "").replace(/\D/g, "");
+      if (pinInCell === cleanPin) {
+        sheet.deleteRow(i + 2);
+        return { success: true, message: "PIN " + cleanPin + " berhasil dihapus permanen dari Google Sheet." };
+      }
+    }
+    return { success: false, message: "PIN " + cleanPin + " tidak ditemukan di Google Sheet." };
+  } catch (err) {
+    return { success: false, message: "Gagal menghapus PIN: " + err.toString() };
+  }
+}
+
+function validatePatientPinInSheet(rawPin) {
+  const cleanPin = String(rawPin || "").replace(/\D/g, "");
+  if (!cleanPin || cleanPin.length < 4) {
+    return { valid: false, status: "invalid", message: "Format PIN minimal 4-6 digit angka." };
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return { valid: false, status: "error", message: "Spreadsheet tidak terhubung." };
+  const sheet = findPinSheet(ss);
+
+  if (!sheet || sheet.getLastRow() <= 1) {
+    return { valid: false, status: "not_found", message: "Belum ada PIN terdaftar di Google Sheet." };
+  }
+
+  const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.max(sheet.getLastColumn(), 12)).getValues();
+  for (let i = 0; i < values.length; i++) {
+    const row = values[i];
+    const pinInCell = String(row[0] || "").replace(/\D/g, "");
+    if (pinInCell === cleanPin) {
+      const statusRaw = String(row[1] || "").toUpperCase().trim();
+      const regPatientName = String(row[2] || "").trim();
+      const regService = String(row[3] || "").trim() || "Rawat Inap";
+      const regRoom = String(row[4] || "").trim();
+
+      const isNonAktif = statusRaw.indexOf("NON") !== -1 || statusRaw.indexOf("TERPAKAI") !== -1 || statusRaw.indexOf("USED") !== -1;
+
+      if (isNonAktif) {
+        return {
+          valid: false, status: "used", pin: cleanPin,
+          patientName: regPatientName, service: regService, room: regRoom,
+          message: "PIN ini sudah NON-AKTIF (sudah digunakan sebelumnya)."
+        };
+      }
+
+      return {
+        valid: true, status: "active", pin: cleanPin,
+        patientName: regPatientName, service: regService, room: regRoom,
+        label: regPatientName ? "Pasien: " + regPatientName : regService,
+        message: "PIN Valid. Silakan melanjutkan ke pengisian survei."
+      };
+    }
+  }
+
+  return { valid: false, status: "not_found", pin: cleanPin, message: "PIN tidak ditemukan di Google Sheet." };
+}
+
+function getAllPinsFromSheet() {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return { success: true, pins: [] };
+    const sheet = findPinSheet(ss);
+    if (!sheet || sheet.getLastRow() <= 1) return { success: true, pins: [] };
+
+    const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.max(sheet.getLastColumn(), 12)).getValues();
+    const pins = [];
+    for (let i = 0; i < values.length; i++) {
+      const cleanPin = String(values[i][0] || "").replace(/\D/g, "");
+      if (cleanPin) {
+        const statusRaw = String(values[i][1] || "").toUpperCase().trim();
+        const isUsed = statusRaw.indexOf("NON") !== -1 || statusRaw.indexOf("TERPAKAI") !== -1;
+
+        const createdStr = values[i][5] instanceof Date
+          ? Utilities.formatDate(values[i][5], TZ, "dd/MM/yyyy HH:mm")
+          : String(values[i][5] || "");
+        const usedStr = values[i][6] instanceof Date
+          ? Utilities.formatDate(values[i][6], TZ, "dd/MM/yyyy HH:mm")
+          : String(values[i][6] || "");
+
+        pins.push({
+          id: "pin_" + (i + 2),
+          pin: cleanPin,
+          status: isUsed ? "used" : "active",
+          registeredPatientName: String(values[i][2] || "").trim(),
+          registeredService: String(values[i][3] || "").trim(),
+          registeredRoom: String(values[i][4] || "").trim(),
+          createdAt: createdStr,
+          usedAt: usedStr,
+          usedByPatientName: String(values[i][7] || ""),
+          notes: String(values[i][11] || "")
+        });
+      }
+    }
+    return { success: true, count: pins.length, pins: pins };
+  } catch (err) {
+    return { success: false, pins: [], message: err.toString() };
+  }
+}
+
+// -----------------------------------------------------------------------------
+// ADVANCED STATISTICAL ENGINE & DASHBOARD CALCULATOR (9 ASPEK)
+// -----------------------------------------------------------------------------
+function getDashboardData(unitFilter) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return getEmptyDashboard();
+
+    const sheet = ss.getSheetByName(SHEET_NAME_RESPONSES);
+    if (!sheet || sheet.getLastRow() <= 1) return getEmptyDashboard();
+
+    const lastRow = sheet.getLastRow();
+    const values = sheet.getRange(2, 1, lastRow - 1, 25).getValues();
+
+    const N = NUM_Q;
+    const sumQ = [], countQ = [];
+    for (let k = 0; k < N; k++) { sumQ.push(0); countQ.push(0); }
+    let sumScore = 0, countScore = 0, sumIkm = 0, puasCount = 0;
+
+    const mutuDist = { a: 0, b: 0, c: 0, d: 0 };
+    const layananMap = {};
+    const genderDist = { L: 0, P: 0, other: 0 };
+    const dateTrendMap = {};
+    const recentResponses = [];
+    const filterKey = (unitFilter && unitFilter !== 'ALL') ? String(unitFilter).trim().toLowerCase() : null;
+
+    for (let i = 0; i < values.length; i++) {
+      const r = values[i];
+      const rawDate = r[2];
+      const tgl = rawDate instanceof Date ? Utilities.formatDate(rawDate, TZ, "yyyy-MM-dd") : String(rawDate || '');
+      const nama = String(r[4] || "(Anonim)");
+      const jk = String(r[5] || "").toUpperCase().trim();
+      const pendidikan = String(r[6] || "-");
+      const usia = (r[7] !== "-" && r[7] !== "" && !isNaN(Number(r[7]))) ? Number(r[7]) : null;
+      const pekerjaan = String(r[8] || "-");
+      const layanan = String(r[9] || "Rawat Inap").trim();
+
+      const vQ = [];
+      for (let k = 0; k < N; k++) vQ.push(Number(r[10 + k]) || 0);
+
+      const qRowVals = vQ.filter(function(v) { return v > 0; });
+      const vScore = Number(r[19]) || (qRowVals.length > 0 ? (qRowVals.reduce(function(a, b) { return a + b; }, 0) / qRowVals.length) : 0);
+      const vIkm = Number(r[20]) || (vScore > 0 ? (vScore / 4 * 100) : 0);
+      let mutu = String(r[21] || "");
+      const saran = String(r[22] || "");
+      const device = String(r[24] || "Web");
+
+      if (!layananMap[layanan]) layananMap[layanan] = { count: 0, sumScore: 0, sumIkm: 0 };
+      layananMap[layanan].count++;
+      if (vScore > 0) {
+        layananMap[layanan].sumScore += vScore;
+        layananMap[layanan].sumIkm += vIkm;
+      }
+
+      // Selalu simpan ke recentResponses (untuk filter interaktif di UI)
+      recentResponses.push({
+        rowNumber: i + 2,
+        timestamp: r[0] instanceof Date ? Utilities.formatDate(r[0], TZ, "dd/MM/yyyy HH:mm") : String(r[0] || ''),
+        id: String(r[1] || ""),
+        tanggalSurvei: tgl,
+        jamSurvei: String(r[3] || ""),
+        namaPasien: nama,
+        jenisKelamin: jk || "-",
+        pendidikan: pendidikan,
+        usia: usia,
+        pekerjaan: pekerjaan,
+        jenisLayanan: layanan,
+        q1: vQ[0], q2: vQ[1], q3: vQ[2], q4: vQ[3], q5: vQ[4],
+        q6: vQ[5], q7: vQ[6], q8: vQ[7], q9: vQ[8],
+        avgScore: vScore > 0 ? Number(vScore.toFixed(2)) : 0,
+        ikm100: vIkm > 0 ? Number(vIkm.toFixed(2)) : 0,
+        mutuLayanan: mutu || (vScore >= 3.5 ? "Sangat Baik (A)" : (vScore >= 3.0 ? "Baik (B)" : "Cukup (C)")),
+        saran: saran,
+        device: device
+      });
+
+      if (filterKey) {
+        const layLower = layanan.toLowerCase();
+        if (layLower !== filterKey && layLower.indexOf(filterKey) === -1 && filterKey.indexOf(layLower) === -1) continue;
+      }
+
+      for (let k = 0; k < N; k++) {
+        if (vQ[k] > 0) { sumQ[k] += vQ[k]; countQ[k]++; }
+      }
+
+      if (vScore > 0) {
+        sumScore += vScore;
+        sumIkm += vIkm;
+        countScore++;
+        if (vScore >= 3.0) puasCount++;
+      }
+
+      if (!mutu || mutu === "-") {
+        if (vIkm >= 88.31 || vScore >= 3.53) mutu = "Sangat Baik (A)";
+        else if (vIkm >= 76.61 || vScore >= 3.06) mutu = "Baik (B)";
+        else if (vIkm >= 65.0 || vScore >= 2.6) mutu = "Cukup (C)";
+        else mutu = "Kurang Baik (D)";
+      }
+
+      if (mutu.indexOf("(A)") !== -1) mutuDist.a++;
+      else if (mutu.indexOf("(B)") !== -1) mutuDist.b++;
+      else if (mutu.indexOf("(C)") !== -1) mutuDist.c++;
+      else mutuDist.d++;
+
+      if (jk.indexOf("L") !== -1 || jk.indexOf("PRIA") !== -1) genderDist.L++;
+      else if (jk.indexOf("P") !== -1 || jk.indexOf("WANITA") !== -1) genderDist.P++;
+      else genderDist.other++;
+
+      if (tgl) {
+        if (!dateTrendMap[tgl]) dateTrendMap[tgl] = { date: tgl, count: 0, sumIkm: 0 };
+        dateTrendMap[tgl].count++;
+        if (vIkm > 0) dateTrendMap[tgl].sumIkm += vIkm;
+      }
+    }
+
+    recentResponses.reverse();
+
+    const avgOverallScore = countScore > 0 ? sumScore / countScore : 0;
+    const avgOverallIkm = countScore > 0 ? sumIkm / countScore : 0;
+    const kepuasanRate = countScore > 0 ? Number(((puasCount / countScore) * 100).toFixed(1)) : 0;
+
+    let mutuLabel = "Sangat Baik (A)", mutuGrade = "A";
+    if (avgOverallIkm < 65) { mutuLabel = "Kurang Baik (D)"; mutuGrade = "D"; }
+    else if (avgOverallIkm < 76.6) { mutuLabel = "Cukup (C)"; mutuGrade = "C"; }
+    else if (avgOverallIkm < 88.3) { mutuLabel = "Baik (B)"; mutuGrade = "B"; }
+
+    const unsurScores = {};
+    for (let k = 0; k < N; k++) {
+      unsurScores['q' + (k + 1)] = countQ[k] > 0 ? Number((sumQ[k] / countQ[k]).toFixed(2)) : 0;
+    }
+
+    const aspekList = [
+      { key: 'q1', name: 'Persyaratan Pelayanan' },
+      { key: 'q2', name: 'Prosedur Pelayanan' },
+      { key: 'q3', name: 'Waktu Pelayanan' },
+      { key: 'q4', name: 'Biaya / Tarif Pelayanan' },
+      { key: 'q5', name: 'Kompetensi / NAKES' },
+      { key: 'q6', name: 'Pelayanan Informasi Medis' },
+      { key: 'q7', name: 'Perilaku & Keramahan Petugas' },
+      { key: 'q8', name: 'Fasilitas & Sarana Prasarana' },
+      { key: 'q9', name: 'Penanganan Keluhan' }
+    ].map(function(a) { a.score = unsurScores[a.key]; return a; })
+     .filter(function(a) { return a.score > 0; })
+     .sort(function(a, b) { return b.score - a.score; });
+
+    const highestAspect = aspekList[0] || null;
+    const lowestAspect = aspekList[aspekList.length - 1] || null;
+
+    const unitBreakdown = Object.keys(layananMap).map(function(k) {
+      const u = layananMap[k];
+      return {
+        unit: k,
+        respondents: u.count,
+        avgScore: u.count > 0 ? Number((u.sumScore / u.count).toFixed(2)) : 0,
+        avgIkm: u.count > 0 ? Number((u.sumIkm / u.count).toFixed(2)) : 0
+      };
+    }).sort(function(a, b) { return b.respondents - a.respondents; });
+
+    const trendList = Object.keys(dateTrendMap).sort().slice(-14).map(function(k) {
+      const t = dateTrendMap[k];
+      return { date: t.date, count: t.count, avgIkm: t.count > 0 ? Number((t.sumIkm / t.count).toFixed(2)) : 0 };
+    });
+
+    const pinStats = { total: 0, active: 0, used: 0 };
+    try {
+      const pinSheet = findPinSheet(ss);
+      if (pinSheet && pinSheet.getLastRow() > 1) {
+        const pinVals = pinSheet.getRange(2, 2, pinSheet.getLastRow() - 1, 1).getValues();
+        pinStats.total = pinVals.length;
+        for (let p = 0; p < pinVals.length; p++) {
+          const st = String(pinVals[p][0] || "").toUpperCase();
+          if (st.indexOf("NON") !== -1 || st.indexOf("TERPAKAI") !== -1) pinStats.used++;
+          else pinStats.active++;
+        }
+      }
+    } catch (e) {}
+
+    const layananDist = {};
+    Object.keys(layananMap).forEach(function(k) { layananDist[k] = layananMap[k].count; });
+
+    return {
+      totalResponden: countScore,
+      avgScore: Number(avgOverallScore.toFixed(2)),
+      avgIkm: Number(avgOverallIkm.toFixed(2)),
+      mutuPelayanan: mutuLabel,
+      mutuGrade: mutuGrade,
+      kepuasanRate: kepuasanRate,
+      unsurScores: unsurScores,
+      mutuDist: mutuDist,
+      genderDist: genderDist,
+      highestAspect: highestAspect,
+      lowestAspect: lowestAspect,
+      layananDist: layananDist,
+      unitBreakdown: unitBreakdown,
+      trendList: trendList,
+      pinStats: pinStats,
+      recentResponses: recentResponses,
+      spreadsheetUrl: ss.getUrl(),
+      lastUpdated: Utilities.formatDate(new Date(), TZ, "dd MMMM yyyy, HH:mm 'WITA'")
+    };
+  } catch (e) {
+    Logger.log("Error getDashboardData: " + e);
+    return getEmptyDashboard();
+  }
+}
+
+function getEmptyDashboard() {
+  return {
+    totalResponden: 0, avgIkm: 0, avgScore: 0,
+    mutuPelayanan: "Belum Ada Responden", mutuGrade: "-", kepuasanRate: 0,
+    unsurScores: { q1: 0, q2: 0, q3: 0, q4: 0, q5: 0, q6: 0, q7: 0, q8: 0, q9: 0 },
+    mutuDist: { a: 0, b: 0, c: 0, d: 0 },
+    genderDist: { L: 0, P: 0, other: 0 },
+    highestAspect: null, lowestAspect: null,
+    layananDist: {}, unitBreakdown: [], trendList: [],
+    pinStats: { total: 0, active: 0, used: 0 },
+    recentResponses: []
+  };
+}
+
+// -----------------------------------------------------------------------------
+// FUNGSI PENDUKUNG DASHBOARD (dipanggil oleh index.html)
+// -----------------------------------------------------------------------------
+function getSheetUrl() {
+  return SpreadsheetApp.getActiveSpreadsheet().getUrl();
+}
+
+// Atur PIN hapus sekali: Project Settings > Script Properties > DELETE_PIN
+function checkDeletePin_(pin) {
+  const saved = PropertiesService.getScriptProperties().getProperty("DELETE_PIN");
+  return !!saved && String(pin || "").trim() === String(saved).trim();
+}
+
+function deleteSurveyResponse(info, pin) {
+  try {
+    if (!checkDeletePin_(pin)) return { success: false, message: "PIN hapus salah atau belum diatur (Script Property DELETE_PIN)." };
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME_RESPONSES);
+    if (!sheet) return { success: false, message: "Sheet tidak ditemukan." };
+    const row = Number(info && info.rowNumber);
+    if (!row || row < 2 || row > sheet.getLastRow()) return { success: false, message: "Baris tidak valid." };
+    sheet.deleteRow(row);
+    return { success: true, message: "Respon berhasil dihapus." };
+  } catch (err) {
+    return { success: false, message: err.toString() };
+  }
+}
+
+function deleteAllSurveyResponses(pin) {
+  try {
+    if (!checkDeletePin_(pin)) return { success: false, message: "PIN hapus salah atau belum diatur (Script Property DELETE_PIN)." };
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME_RESPONSES);
+    if (sheet && sheet.getLastRow() > 1) sheet.deleteRows(2, sheet.getLastRow() - 1);
+    return { success: true, message: "Seluruh data survei dihapus." };
+  } catch (err) {
+    return { success: false, message: err.toString() };
+  }
+}
+
+// -----------------------------------------------------------------------------
+// HTTP GET & POST HANDLER
+// -----------------------------------------------------------------------------
+function jsonOut_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function doGet(e) {
+  const p = (e && e.parameter) ? e.parameter : {};
+  const action = p.action || "";
+
+  if (action === "validate_pin" || (p.pin && !action)) {
+    const rawPin = String(p.pin || "").trim().replace(/\D/g, "");
+    return jsonOut_(validatePatientPinInSheet(rawPin));
+  }
+  if (action === "get_pins") return jsonOut_(getAllPinsFromSheet());
+  if (action === "get_dashboard") return jsonOut_(getDashboardData(p.unit || p.layanan || ""));
+  if (action === "ping") return jsonOut_({ success: true, status: "online", timestamp: new Date().toISOString() });
+
+  try {
+    const template = HtmlService.createTemplateFromFile("index");
+    return template.evaluate()
+      .setTitle("Dashboard Eksekutif IKM - RSUD Aeramo")
+      .addMetaTag("viewport", "width=device-width, initial-scale=1.0")
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  } catch (err) {
+    return ContentService.createTextOutput("Backend Google Apps Script RSUD Aeramo Online!");
+  }
+}
+
+function doPost(e) {
+  let lock = null;
+  try {
+    lock = LockService.getScriptLock();
+    lock.waitLock(30000);
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    let data = {};
+    if (e.postData && e.postData.contents) {
+      data = JSON.parse(e.postData.contents);
+    } else if (e.parameter) {
+      data = e.parameter;
+    }
+
+    const action = data.action || "";
+
+    // 0. Ping (jangan pernah dimasukkan ke tabel survei)
+    if (action === "ping" || data.test === true || data.test_ping === true) {
+      lock.releaseLock();
+      return jsonOut_({ status: "success", success: true, message: "Koneksi Web App Google Apps Script RSUD Aeramo Aktif." });
+    }
+
+    if (action === "validate_pin") {
+      lock.releaseLock();
+      const cleanPin = String(data.pin || "").replace(/\D/g, "");
+      return jsonOut_(validatePatientPinInSheet(cleanPin));
+    }
+
+    if (action === "toggle_pin") {
+      const res = togglePinStatus(data.pin, data.status || "NON AKTIF");
+      lock.releaseLock();
+      return jsonOut_(res);
+    }
+
+    if (action === "delete_pin") {
+      const res = deletePinFromSheet(data.pin);
+      lock.releaseLock();
+      return jsonOut_(res);
+    }
+
+    if (action === "add_single_pin") {
+      const res = addNewPatientPinDirect(data.patientName, data.service, data.room, data.notes, data.pin);
+      lock.releaseLock();
+      return jsonOut_(res);
+    }
+
+    if (action === "create_pins" && Array.isArray(data.pins)) {
+      const pinSheet = findPinSheet(ss);
+      const rows = [];
+      const nowStr = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd HH:mm:ss 'WITA'");
+      data.pins.forEach(function(p) {
+        rows.push(["'" + String(p.pin).replace(/\D/g, ""), "AKTIF", p.registeredPatientName || "", p.registeredService || "Rawat Inap", p.registeredRoom || "", nowStr, "", "", "", "", "", p.notes || "Sync App"]);
+      });
+      if (rows.length > 0) pinSheet.getRange(pinSheet.getLastRow() + 1, 1, rows.length, 12).setValues(rows);
+      lock.releaseLock();
+      return jsonOut_({ success: true, count: rows.length });
+    }
+
+    if (action === "consume_pin") {
+      const cleanPin = String(data.pin || "").replace(/\D/g, "");
+      const submissionId0 = data.submissionId || "";
+      const namaPasien0 = data.namaPasien || "(Anonim)";
+      const jenisLayanan0 = data.jenisLayanan || "Rawat Inap";
+      const ikmScore0 = data.ikmScore ? Number(data.ikmScore) : "";
+
+      const pinSheet = findPinSheet(ss);
+      if (pinSheet && pinSheet.getLastRow() > 1 && cleanPin) {
+        const values = pinSheet.getRange(2, 1, pinSheet.getLastRow() - 1, 1).getValues();
+        const nowStr = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd HH:mm:ss 'WITA'");
+        for (let i = 0; i < values.length; i++) {
+          if (String(values[i][0] || "").replace(/\D/g, "") === cleanPin) {
+            const rowIdx = i + 2;
+            pinSheet.getRange(rowIdx, 2).setValue("NON AKTIF");
+            pinSheet.getRange(rowIdx, 7).setValue(nowStr);
+            if (namaPasien0) pinSheet.getRange(rowIdx, 8).setValue(namaPasien0);
+            if (jenisLayanan0) pinSheet.getRange(rowIdx, 9).setValue(jenisLayanan0);
+            if (ikmScore0) pinSheet.getRange(rowIdx, 10).setValue(ikmScore0);
+            if (submissionId0) pinSheet.getRange(rowIdx, 11).setValue(submissionId0);
+            break;
+          }
+        }
+      }
+      lock.releaseLock();
+      return jsonOut_({ success: true, message: "PIN " + cleanPin + " telah dinonaktifkan." });
+    }
+
+    // Aksi khusus lain yang tidak dikenal: jangan disimpan sebagai respon survei
+    if (action && action !== "submit_survey") {
+      lock.releaseLock();
+      return jsonOut_({ success: true, message: "Aksi selesai: " + action });
+    }
+
+    // Pastikan ini benar-benar data survei yang valid
+    const hasSurveyAnswers = (data.answers && Object.keys(data.answers).length > 0) ||
+                             (Array.isArray(data.answeredDetails) && data.answeredDetails.length > 0) ||
+                             data.q1 || data.q2 || data.q3 || data.q4 || data.q5 ||
+                             data.q6 || data.q7 || data.q8 || data.q9;
+    if (!hasSurveyAnswers && !data.id && !data.submissionId) {
+      lock.releaseLock();
+      return jsonOut_({ status: "ignored", message: "Bukan data survei valid (tidak ada jawaban kuesioner)." });
+    }
+
+    // -------------------------------------------------------------------------
+    // SISTEM ANTI DATA GANDA (IDEMPOTENCY & DUPLICATE CHECK)
+    // -------------------------------------------------------------------------
+    const submissionId = String(data.id || data.submissionId || "").trim() || ("ARM-" + Date.now());
+    const cache = CacheService.getScriptCache();
+
+    if (cache.get("sub_" + submissionId)) {
+      lock.releaseLock();
+      return jsonOut_({ status: "success", message: "Data survei sudah pernah tersimpan sebelumnya (duplikat dicegah)." });
+    }
+
+    const patientPinUsed = String(data.patientPin || data.pin || "").replace(/\D/g, "");
+    if (patientPinUsed && cache.get("pin_lock_" + patientPinUsed)) {
+      lock.releaseLock();
+      return jsonOut_({ status: "success", message: "PIN ini sudah baru saja digunakan untuk mengirimkan survei (duplikat dicegah)." });
+    }
+
+    // Ambil / buat sheet respon
+    let sheet = ss.getSheetByName(SHEET_NAME_RESPONSES);
+    if (!sheet) sheet = ss.insertSheet(SHEET_NAME_RESPONSES);
+    try { ensureResponseSheetHeaders(sheet); } catch (errH) {}
+
+    // Cek ID sudah ada di sheet (60 baris terakhir)
+    const lastRow = sheet.getLastRow();
+    if (lastRow > 1) {
+      const checkRows = Math.min(lastRow - 1, 60);
+      const recentIds = sheet.getRange(lastRow - checkRows + 1, 2, checkRows, 1).getValues();
+      for (let k = 0; k < recentIds.length; k++) {
+        if (String(recentIds[k][0]).trim() === submissionId) {
+          cache.put("sub_" + submissionId, "1", 300);
+          lock.releaseLock();
+          return jsonOut_({ status: "success", message: "Survei dengan ID ini sudah tercatat (duplikat dicegah)." });
+        }
+      }
+    }
+
+    cache.put("sub_" + submissionId, "1", 300);
+    if (patientPinUsed) cache.put("pin_lock_" + patientPinUsed, "1", 300);
+
+    // -------------------------------------------------------------------------
+    // Ekstraksi nilai Q1 - Q9. Poin yang tidak ada pertanyaannya bernilai 0.
+    // -------------------------------------------------------------------------
+    const qKeys = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9'];
+    let qv = qKeys.map(function(k) { return typeof data[k] === 'number' ? data[k] : (Number(data[k]) || 0); });
+
+    if (qv.every(function(v) { return v === 0; })) {
+      const buckets = qKeys.map(function() { return []; });
+      const pushVal = function(id, val, idx) {
+        if (!(val > 0)) return;
+        const m = String(id || '').toLowerCase().match(/q([1-9])/);
+        const t = m ? Number(m[1]) - 1 : Math.min(idx, 8);
+        buckets[t].push(val);
+      };
+      if (Array.isArray(data.answeredDetails) && data.answeredDetails.length > 0) {
+        data.answeredDetails.forEach(function(d, idx) { pushVal(d.id, Number(d.score || d.val || 0), idx); });
+      } else if (data.answers && typeof data.answers === 'object') {
+        Object.keys(data.answers).forEach(function(k, idx) { pushVal(k, Number(data.answers[k] || 0), idx); });
+      }
+      qv = buckets.map(function(arr) {
+        return arr.length === 0 ? 0 : Number((arr.reduce(function(a, b) { return a + b; }, 0) / arr.length).toFixed(2));
+      });
+    }
+
+    // Rata-rata hanya dari poin yang ada nilainya (> 0)
+    const activeQuestions = qv.filter(function(v) { return v > 0; });
+    const computedAvg = activeQuestions.length > 0 ? (activeQuestions.reduce(function(a, b) { return a + b; }, 0) / activeQuestions.length) : 0;
+
+    const avgScore = Number(data.averageScore || data.avgScore || computedAvg || 0);
+    const ikm100 = Number(data.ikmScore || (avgScore > 0 ? (avgScore / 4 * 100) : 0));
+
+    let mutuLayanan = data.mutuLayanan || "";
+    if (!mutuLayanan) {
+      if (ikm100 >= 88.31) mutuLayanan = "Sangat Baik (A)";
+      else if (ikm100 >= 76.61) mutuLayanan = "Baik (B)";
+      else if (ikm100 >= 65.0) mutuLayanan = "Cukup (C)";
+      else mutuLayanan = "Kurang Baik (D)";
+    }
+
+    const namaPasien = data.namaPasien || "(Anonim)";
+    const jenisLayanan = data.jenisLayanan || "Rawat Inap";
+    const devicePlatform = String(data.devicePlatform || "Komputer (Web)").trim();
+
+    // 10 kolom identitas + 9 kolom Q + 6 kolom hasil = 25 kolom
+    const row = [
+      new Date(), submissionId,
+      data.tanggalSurvei || Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd"),
+      data.jamSurvei || "",
+      namaPasien, data.jenisKelamin || "-", data.pendidikan || "-", data.usia || "-",
+      data.pekerjaan || "-", jenisLayanan
+    ].concat(qv, [
+      Number(avgScore.toFixed(2)), Number(ikm100.toFixed(2)), mutuLayanan,
+      data.saran || "-", "-", devicePlatform
+    ]);
+
+    sheet.appendRow(row);
+
+    // Otomatis NON-AKTIFKAN PIN jika menggunakan PIN
+    if (patientPinUsed) {
+      let pinSheet = null;
+      try { pinSheet = findPinSheet(ss); } catch (errP) {}
+      if (pinSheet) {
+        const nowStr = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd HH:mm:ss 'WITA'");
+        let pinFound = false;
+        const lastRowPin = pinSheet.getLastRow();
+        if (lastRowPin > 1) {
+          const values = pinSheet.getRange(2, 1, lastRowPin - 1, 1).getValues();
+          for (let i = 0; i < values.length; i++) {
+            if (String(values[i][0] || "").replace(/\D/g, "") === patientPinUsed) {
+              const rowIdx = i + 2;
+              pinSheet.getRange(rowIdx, 2).setValue("NON AKTIF");
+              pinSheet.getRange(rowIdx, 7).setValue(nowStr);
+              pinSheet.getRange(rowIdx, 8).setValue(namaPasien);
+              pinSheet.getRange(rowIdx, 9).setValue(jenisLayanan);
+              pinSheet.getRange(rowIdx, 10).setValue(Number(ikm100.toFixed(2)));
+              pinSheet.getRange(rowIdx, 11).setValue(submissionId);
+              pinFound = true;
+              break;
+            }
+          }
+        }
+        // PIN belum terdaftar: tambahkan langsung sebagai NON AKTIF
+        if (!pinFound) {
+          pinSheet.appendRow([
+            "'" + patientPinUsed, "NON AKTIF", namaPasien, jenisLayanan, "",
+            nowStr, nowStr, namaPasien, jenisLayanan, Number(ikm100.toFixed(2)),
+            submissionId, "Digunakan via Aplikasi Survei"
+          ]);
+        }
+      }
+    }
+
+    SpreadsheetApp.flush();
+    lock.releaseLock();
+    return jsonOut_({
+      status: "success",
+      message: "Data survei RSUD Aeramo berhasil disimpan dan status PIN otomatis diubah menjadi NON AKTIF.",
+      surveyId: submissionId
+    });
+
+  } catch (err) {
+    try { if (lock) lock.releaseLock(); } catch (x) {}
+    return jsonOut_({ status: "error", message: err.toString() });
+  }
+}
+
+// -----------------------------------------------------------------------------
+// ARSIP MINGGUAN
+// -----------------------------------------------------------------------------
+function rotasiMingguanOtomatis() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return "Spreadsheet tidak ditemukan";
+  const activeSheet = ss.getSheetByName(SHEET_NAME_RESPONSES);
+  if (!activeSheet || activeSheet.getLastRow() <= 1) return "Tidak ada data aktif untuk diarsipkan.";
+
+  let archiveSheet = ss.getSheetByName(SHEET_NAME_ARCHIVE);
+  if (!archiveSheet) {
+    archiveSheet = ss.insertSheet(SHEET_NAME_ARCHIVE);
+    setupHeaders(archiveSheet, true);
+  }
+
+  const lastRow = activeSheet.getLastRow();
+  const numRows = lastRow - 1;
+  const numCols = activeSheet.getLastColumn();
+  const rawData = activeSheet.getRange(2, 1, numRows, numCols).getValues();
+
+  const labelPeriode = "Minggu-" + Utilities.formatDate(new Date(), TZ, "w_yyyy (MMM)");
+  const archiveData = rawData.map(function(row) { return [labelPeriode].concat(row); });
+
+  const nextRow = archiveSheet.getLastRow() + 1;
+  archiveSheet.getRange(nextRow, 1, archiveData.length, archiveData[0].length).setValues(archiveData);
+  activeSheet.deleteRows(2, numRows);
+
+  return "Berhasil mengarsipkan " + numRows + " respon ke tab " + SHEET_NAME_ARCHIVE;
+}
+
+function setupHeaders(sheet, isArchive) {
+  let headers = [
+    "Timestamp Google", "ID Survei", "Tanggal", "Jam", "Nama Pasien", "Jenis Kelamin",
+    "Pendidikan", "Usia", "Pekerjaan", "Jenis Layanan",
+    "Q1 Persyaratan", "Q2 Prosedur", "Q3 Waktu", "Q4 Biaya", "Q5 Kompetensi",
+    "Q6 Informasi", "Q7 Perilaku", "Q8 Fasilitas", "Q9 Penanganan Keluhan",
+    "Rata Skor", "Indeks IKM", "Mutu", "Saran", "Status", "Perangkat"
+  ];
+  if (isArchive) headers = ["Periode Arsip"].concat(headers);
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  sheet.getRange(1, 1, 1, headers.length).setBackground(isArchive ? "#0f766e" : "#1e3a8a").setFontColor("#ffffff").setFontWeight("bold");
+}
